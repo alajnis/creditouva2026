@@ -178,7 +178,7 @@
         <p id="pg_titulo" class="card-sub mt-2 mb-5"></p>
         <div class="grid grid-cols-2 gap-4">
           <div><label class="lbl">Fecha de pago</label><input id="pg_fecha" type="date" class="inp"></div>
-          <div><label class="lbl">Valor UVA del día</label><input id="pg_uva" type="text" inputmode="decimal" autocomplete="off" data-num class="inp"></div>
+          <div><label class="lbl">Valor UVA del día</label><input id="pg_uva" type="text" inputmode="decimal" autocomplete="off" data-num class="inp"><p id="pg_uvaHint" class="hint"></p></div>
           <div class="col-span-2"><label class="lbl">Monto pagado</label><div class="unit"><input id="pg_monto" type="text" inputmode="decimal" autocomplete="off" data-num class="inp"><span>ARS</span></div>
             <p class="hint">Se completa solo al cargar la UVA (cuota + seguro). Corregilo si el resumen del banco dice otro importe.</p></div>
         </div>
@@ -239,7 +239,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
           <div class="card-h">Cuadro de marcha</div>
-          <div class="card-sub">● UVA real registrada · el resto es proyección. Los saldos en pesos están valuados a la UVA de cada mes.</div>
+          <div class="card-sub"><span class="text-emerald-600">●</span> UVA de un pago registrado · <span class="text-sky-600">◆</span> UVA oficial del BCRA · el resto es proyección. Los saldos en pesos están valuados a la UVA de cada mes.</div>
         </div>
         <div class="flex gap-2">
           <select id="tblFiltro" class="inp !w-auto !py-2" onchange="renderTabla()">
@@ -342,11 +342,20 @@ function simulate(p, ev, extra){
   let restante = n;             // cuotas que faltan (puede ser fraccionario tras un adelanto)
 
   const known = {0: p.uva0};
-  for (const [m,pg] of Object.entries(ev.pagos||{})) if (pg && pg.uva>0) known[+m] = pg.uva;
+  // UVA oficial del BCRA (uva.json) para las cuotas que vencen en esa fecha exacta
+  const oficial = {};
+  const [y1, m1] = String(p.fecha1).split('-').map(Number);
+  for (const [f, v] of Object.entries(UVA_OF)){
+    const [y, mo] = f.split('-').map(Number);
+    const k = (y-y1)*12 + (mo-m1) + 1;
+    if (k>=1 && k<=n && addMonths(p.fecha1, k-1) === f){ known[k] = v; oficial[k] = true; }
+  }
+  // Los pagos registrados mandan sobre el valor oficial
+  for (const [m,pg] of Object.entries(ev.pagos||{})) if (pg && pg.uva>0){ known[+m] = pg.uva; delete oficial[+m]; }
   const kk = Object.keys(known).map(Number).sort((a,b)=>a-b);
   const infM = p.inf/100;
   const uvaFor = m => {
-    if (known[m] != null) return {v: known[m], real: m>0};
+    if (known[m] != null) return {v: known[m], real: m>0 && !oficial[m], oficial: !!oficial[m]};
     let b = 0; for (const k of kk){ if (k<=m) b=k; else break; }
     // Desde el otorgamiento: la cuota 1 se valúa a la UVA inicial (igual que el cuadro del banco)
     // y la inflación se aplica a partir de la cuota 2.
@@ -403,7 +412,7 @@ function simulate(p, ev, extra){
     saldo -= amort; if (saldo < 1e-7) saldo = 0;
     const pg = (ev.pagos||{})[m];
     const segARS = p.ajSeguro && p.uva0 > 0 ? segBase * u.v / p.uva0 : segBase;
-    const row = {tipo:'cuota', m, fecha:addMonths(p.fecha1, m-1), uva:u.v, real:u.real,
+    const row = {tipo:'cuota', m, fecha:addMonths(p.fecha1, m-1), uva:u.v, real:u.real, oficial:!!u.oficial,
       interes, amort, iva, cuotaUVA, cuotaARS:cuotaUVA*u.v, segARS, segUVA:segARS/u.v,
       totalARS:cuotaUVA*u.v + segARS, saldoUVA:saldo, saldoARS:saldo*u.v,
       pagado:!!pg, pago:pg||null};
@@ -527,6 +536,7 @@ const DEF = {valorUSD:287058, modoMonto:'ars', montoARS:295000000, pct:65.88, tn
 const FIELDS = Object.keys(DEF);
 let PR = {...DEF};
 let EV = {pagos:{}, adelantos:[]};
+let UVA_OF = {};        // valores UVA oficiales del BCRA por fecha (uva.json, no se guarda en el navegador ni en el respaldo)
 let storageOK = true;
 let chartCuota = null, chartRec = null, formM = null, lastSim = null, AH = {porId:{}};
 
@@ -613,7 +623,7 @@ function render(){
   // KPIs
   if (next){
     $('k_next').textContent = ars(next.totalARS);
-    $('k_nextSub').textContent = `Cuota ${next.m} · vence ${fdate(next.fecha)} · ${uv(next.cuotaUVA)} UVAs + seguro ${ars(next.segARS)}`;
+    $('k_nextSub').textContent = `Cuota ${next.m} · vence ${fdate(next.fecha)} · ${uv(next.cuotaUVA)} UVAs + seguro ${ars(next.segARS)} · UVA ${next.oficial?'oficial BCRA':'proyectada'} ${uv(next.uva)}`;
   } else { $('k_next').textContent = '¡Cancelado!'; $('k_nextSub').textContent = 'No quedan cuotas'; }
   $('k_saldo').textContent = uv(st.saldo) + ' UVAs';
   $('k_saldoSub').textContent = `${ars(st.saldo*uvaPos)} · ≈ ${usd(st.saldo*uvaPos/(PR.tc||1))} (dólar cargado)`;
@@ -644,9 +654,16 @@ function render(){
 
   // Formulario de pago
   if (next){
-    $('pg_titulo').textContent = `Cuota ${next.m} · vence ${fdate(next.fecha)} · ${uv(next.cuotaUVA)} UVAs + seguro (proyectada ${ars(next.totalARS)})`;
-    $('pg_uva').placeholder = 'Proy. ' + uv(next.uva);
-    if (formM !== next.m){ formM = next.m; $('pg_fecha').value = next.fecha; $('pg_uva').value=''; $('pg_monto').value=''; }
+    $('pg_titulo').textContent = `Cuota ${next.m} · vence ${fdate(next.fecha)} · ${uv(next.cuotaUVA)} UVAs + seguro (${next.oficial?'con UVA oficial':'proyectada'} ${ars(next.totalARS)})`;
+    $('pg_uva').placeholder = (next.oficial ? 'BCRA ' : 'Proy. ') + uv(next.uva);
+    if (formM !== next.m){
+      formM = next.m; $('pg_fecha').value = next.fecha;
+      $('pg_uva').value = next.oficial ? fmtAR(next.uva) : '';
+      $('pg_monto').value = next.oficial ? fmtAR(Math.round(next.totalARS*100)/100) : '';
+    }
+    $('pg_uvaHint').textContent = next.oficial
+      ? `Valor oficial del BCRA para el ${fdate(next.fecha)}. Corregilo si tu resumen dice otro.`
+      : `El BCRA todavía no publicó la UVA del ${fdate(next.fecha)}: por ahora es proyección.`;
     $('pg_monto').placeholder = nf0.format(Math.round(next.totalARS));
     $('pg_btn').disabled = false;
   } else { $('pg_titulo').textContent = 'Préstamo cancelado.'; $('pg_btn').disabled = true; }
@@ -681,7 +698,7 @@ function renderTabla(){
       const totalPesos = r.pagado && r.pago.monto ? r.pago.monto : r.totalARS;
       html += `<tr id="row_${r.m}" class="border-t border-slate-100 ${cls}">
         <td>${r.m}</td><td>${fdate(r.fecha)}</td>
-        <td class="text-right">${r.real?'<span class="text-emerald-600">●</span> ':''}${uv(r.uva)}</td>
+        <td class="text-right">${r.real?'<span class="text-emerald-600">●</span> ':r.oficial?'<span class="text-sky-600" title="Valor oficial del BCRA">◆</span> ':''}${uv(r.uva)}</td>
         <td class="text-right">${uv(r.cuotaUVA)}</td><td class="text-right">${uv(r.interes)}</td><td class="text-right">${uv(r.amort)}</td>
         ${iva?`<td class="text-right">${uv(r.iva)}</td>`:''}
         <td class="text-right">${ars(r.cuotaARS)}</td><td class="text-right">${ars(r.segARS)}</td>
@@ -1074,9 +1091,24 @@ $('pg_uva').addEventListener('input', ()=>{
   const row = lastSim?.cuotas.find(r=>r.m===m);
   if (row && u>0){ const seg = PR.ajSeguro && PR.uva0>0 ? lastSim.segBase*u/PR.uva0 : lastSim.segBase; $('pg_monto').value = fmtAR(Math.round((row.cuotaUVA*u + seg)*100)/100); }
 });
+// Valores UVA oficiales (uva.json, en el mismo repo). Si no carga, la página sigue con la proyección.
+async function cargarUVAOficial(){
+  try{
+    const r = await fetch('uva.json', {cache:'no-cache'});
+    if (!r.ok) return;
+    const d = await r.json();
+    const vals = {};
+    for (const [f, v] of Object.entries(d.valores||{}))
+      if (/^\d{4}-\d{2}-\d{2}$/.test(f) && typeof v === 'number' && v > 0) vals[f] = v;
+    UVA_OF = vals;
+    if (!$('pg_uva').value) formM = null;   // para completar el formulario con el valor oficial
+    render();
+  }catch(e){}
+}
 let recT=null;
 ['ad_monto','ad_uva'].forEach(id=>$(id).addEventListener('input', ()=>{ clearTimeout(recT); recT=setTimeout(()=>{ const b=lastSim,p=paidCount(); renderRecomendacion(b,p,stateAt(b,p)); renderChartCuota(); }, 300); }));
 render();
+cargarUVAOficial();
 </script>
 </body>
 </html>
